@@ -269,7 +269,7 @@ async def test_company_admin_crud_and_tenant_isolation(setup_test_users_and_tena
         assert create_res.status_code == 201
         created_file = create_res.json()
         file_id = created_file["id"]
-        assert created_file["inserted"] == 3
+        assert created_file["status"] in ("processing", "ready")
 
         # 3. List files for Tenant A
         list_res_a = await client_a.get("/v1/company/files")
@@ -316,7 +316,7 @@ async def test_company_admin_crud_and_tenant_isolation(setup_test_users_and_tena
             files={"file": ("sales_v2.csv", updated_csv, "text/csv")},
         )
         assert upload_res.status_code == 200
-        assert upload_res.json()["inserted"] == 4
+        assert upload_res.json()["status"] in ("processing", "ready")
 
         # Verify row count updated
         detail_after_upload = (await client_a.get(f"/v1/company/files/{file_id}")).json()

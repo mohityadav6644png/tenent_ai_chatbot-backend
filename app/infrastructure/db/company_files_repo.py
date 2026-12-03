@@ -4,6 +4,7 @@ Persistence and aggregation for company_files (App DB) and generic company_rows 
 Strictly separates business writer for ingestion and business reader for stats/queries.
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import inspect
 import re
@@ -136,8 +137,9 @@ class MongoCompanyFilesRepository:
         stats: Dict[str, Any] = {"row_count": total_rows, "columns": {}}
 
         non_hidden_cols = [c for c in columns if not c.get("hidden")]
+        sem = asyncio.Semaphore(6)
 
-        for col in non_hidden_cols:
+        async def _compute_col_stat(col: Dict[str, Any]) -> tuple[str, Optional[Dict[str, Any]]]:
             k = col["key"]
             c_type = col.get("type", "text")
             doc_field = f"data.{k}"
@@ -152,9 +154,10 @@ class MongoCompanyFilesRepository:
                         "max": {"$max": expr_field},
                     }},
                 ]
-                agg_res = self.rows_reader.aggregate(pipeline)
-                cursor = await agg_res if inspect.isawaitable(agg_res) else agg_res
-                res = await cursor.to_list(1)
+                async with sem:
+                    agg_res = self.rows_reader.aggregate(pipeline)
+                    cursor = await agg_res if inspect.isawaitable(agg_res) else agg_res
+                    res = await cursor.to_list(1)
                 if res and res[0]:
                     min_val = res[0].get("min")
                     max_val = res[0].get("max")
@@ -162,28 +165,34 @@ class MongoCompanyFilesRepository:
                         min_val = min_val.isoformat()
                     if isinstance(max_val, datetime):
                         max_val = max_val.isoformat()
-                    stats["columns"][k] = {"min": min_val, "max": max_val}
-                else:
-                    stats["columns"][k] = {"min": None, "max": None}
+                    return k, {"min": min_val, "max": max_val}
+                return k, {"min": None, "max": None}
 
-            elif c_type == "text":
+            if c_type == "text":
                 pipeline = [
                     {"$match": {"company_id": str(company_id), "file_id": str(file_id), doc_field: {"$ne": None}}},
                     {"$group": {"_id": expr_field}},
                     {"$limit": 21},
                 ]
-                agg_res = self.rows_reader.aggregate(pipeline)
-                cursor = await agg_res if inspect.isawaitable(agg_res) else agg_res
-                distinct_res = await cursor.to_list(21)
+                async with sem:
+                    agg_res = self.rows_reader.aggregate(pipeline)
+                    cursor = await agg_res if inspect.isawaitable(agg_res) else agg_res
+                    distinct_res = await cursor.to_list(21)
                 if len(distinct_res) <= 20:
                     vals = [
                         str(d["_id"])[:40] for d in distinct_res if d["_id"] is not None and str(d["_id"]).strip()
                     ]
-                    stats["columns"][k] = {"distinct_values": vals}
-                else:
-                    stats["columns"][k] = {"distinct_values": None}
+                    return k, {"distinct_values": vals}
+                return k, {"distinct_values": None}
 
-            elif c_type == "boolean":
-                stats["columns"][k] = {"distinct_values": [True, False]}
+            if c_type == "boolean":
+                return k, {"distinct_values": [True, False]}
+
+            return k, None
+
+        results = await asyncio.gather(*(_compute_col_stat(col) for col in non_hidden_cols))
+        for k, col_stat in results:
+            if col_stat is not None:
+                stats["columns"][k] = col_stat
 
         return stats
