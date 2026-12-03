@@ -8,6 +8,7 @@ from typing import Any, Dict
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     File,
     Form,
@@ -69,6 +70,7 @@ async def preview_company_file(
     dependencies=[Depends(verify_csrf)],
 )
 async def create_company_file(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     meta: str = Form(...),
     ctx: TenantContext = Depends(require_roles("company_admin")),
@@ -89,6 +91,7 @@ async def create_company_file(
         content_bytes=content_bytes,
         filename=file.filename or "file.csv",
         meta=validated_meta,
+        background_tasks=background_tasks,
     )
 
 
@@ -130,6 +133,7 @@ async def patch_company_file(
 )
 async def upload_company_file_rows(
     id: str,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     ctx: TenantContext = Depends(require_roles("company_admin")),
     svc: CompanyFilesService = Depends(get_company_files_service),
@@ -142,6 +146,7 @@ async def upload_company_file_rows(
         file_id=id,
         content_bytes=content_bytes,
         filename=file.filename or "file.csv",
+        background_tasks=background_tasks,
     )
 
 

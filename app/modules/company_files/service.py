@@ -4,9 +4,13 @@ Core business logic for admin-defined company CSV files.
 Pure Python domain layer - strictly no motor, pymongo, fastapi, or csv imports.
 """
 
+import asyncio
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+import logging
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
+
+logger = logging.getLogger(__name__)
 
 from app.core.config import settings
 from app.core.exceptions import (
@@ -106,6 +110,143 @@ class CompanyFilesService:
         res["detected_connections"] = detected_connections
         return res
 
+    async def _insert_rows_in_batches(
+        self,
+        company_id: str,
+        file_id: str,
+        import_id: str,
+        valid_rows: List[Dict[str, Any]],
+        batch_size: int = 2000,
+    ) -> None:
+        """Build row documents and insert them in batches with bounded concurrency."""
+        if not valid_rows:
+            return
+        batches: List[List[Dict[str, Any]]] = []
+        current: List[Dict[str, Any]] = []
+        for r in valid_rows:
+            current.append(
+                create_row_document(
+                    company_id=company_id,
+                    file_id=file_id,
+                    import_id=import_id,
+                    data=r,
+                )
+            )
+            if len(current) >= batch_size:
+                batches.append(current)
+                current = []
+        if current:
+            batches.append(current)
+
+        sem = asyncio.Semaphore(4)
+
+        async def _insert_one(b: List[Dict[str, Any]]) -> None:
+            async with sem:
+                await self.repo.insert_rows_batch(b)
+
+        await asyncio.gather(*(_insert_one(b) for b in batches))
+
+    async def _post_ingestion_cleanup(
+        self,
+        company_id: str,
+        file_id: str,
+        user_id: str,
+        action: str,
+        metadata: Dict[str, Any],
+        run_enrichment: bool = False,
+        run_connections: bool = False,
+    ) -> None:
+        """Bump schema version, invalidate caches, audit log, and trigger async hooks."""
+        await self.tenant_repo.bump_schema_version(company_id)
+        await self.cache.clear_tenant(company_id)
+        try:
+            from app.core.cache import invalidate_company_cache
+            await invalidate_company_cache(company_id)
+        except Exception:
+            pass
+
+        await self._audit_log(
+            user_id=user_id,
+            company_id=company_id,
+            action=action,
+            target=str(file_id),
+            metadata=metadata,
+        )
+
+        if run_enrichment and self.enrichment_worker:
+            try:
+                asyncio.create_task(self.enrichment_worker.on_file_updated(company_id, file_id))
+            except Exception:
+                pass
+        if run_connections and self.file_connections_service:
+            try:
+                asyncio.create_task(self.file_connections_service.generate_suggestions(company_id))
+            except Exception:
+                pass
+
+    async def _run_create_ingestion(
+        self,
+        company_id: str,
+        user_id: str,
+        file_id: str,
+        import_id: str,
+        content_bytes: bytes,
+        final_columns: List[Dict[str, Any]],
+        mark_failed_on_error: bool = True,
+    ) -> Tuple[int, int]:
+        """Parse, insert rows, compute stats, and transition file to ready or failed."""
+        try:
+            valid_rows, skipped_count, _errors, _ = self.parser.parse_for_ingestion(
+                content_bytes=content_bytes,
+                columns=final_columns,
+                max_mb=settings.IMPORT_MAX_FILE_MB,
+                max_rows=settings.IMPORT_MAX_ROWS,
+                max_columns=settings.IMPORT_MAX_COLUMNS,
+                max_cell_chars=settings.IMPORT_MAX_CELL_CHARS,
+            )
+
+            await self._insert_rows_in_batches(company_id, file_id, import_id, valid_rows)
+
+            stats = await self.repo.compute_file_stats(company_id, file_id, final_columns)
+
+            await self.repo.update_file_record(file_id, {
+                "status": "ready",
+                "row_count": len(valid_rows),
+                "stats": stats,
+            })
+
+            await self._post_ingestion_cleanup(
+                company_id=company_id,
+                file_id=file_id,
+                user_id=user_id,
+                action="company_file.created",
+                metadata={"inserted": len(valid_rows), "skipped": skipped_count},
+                run_connections=True,
+            )
+            return len(valid_rows), skipped_count
+
+        except BaseException as exc:
+            logger.exception("Create file ingestion failed for file_id=%s company_id=%s", file_id, company_id)
+            try:
+                await self.repo.delete_rows_by_import(company_id, file_id, import_id)
+            except Exception:
+                pass
+            if mark_failed_on_error:
+                try:
+                    await self.repo.update_file_record(file_id, {
+                        "status": "failed",
+                        "row_count": 0,
+                        "error": str(exc)[:300],
+                    })
+                except Exception:
+                    pass
+                return 0, 0
+            try:
+                await self.repo.delete_file_record(company_id, file_id)
+            except Exception:
+                pass
+            raise
+
     async def create_file(
         self,
         company_id: str,
@@ -113,8 +254,9 @@ class CompanyFilesService:
         content_bytes: bytes,
         filename: str,
         meta: Dict[str, Any],
+        background_tasks: Optional[Any] = None,
     ) -> Dict[str, Any]:
-        """Create a new company file with parsed and typed rows."""
+        """Create a new company file and schedule or run row ingestion."""
         # 1. Concurrency & Rate Limit
         await self._check_rate_limit(company_id)
         active = await self.repo.get_active_import(company_id)
@@ -219,85 +361,38 @@ class CompanyFilesService:
         )
         file_id = await self.repo.create_file_record(file_doc)
 
-        # 7. Ingestion: parse rows and insert in batches of 1,000
-        try:
-            valid_rows, skipped_count, errors, _ = self.parser.parse_for_ingestion(
+        # 7. Run ingestion in background when BackgroundTasks is provided (avoids HTTP timeouts)
+        if background_tasks is not None:
+            background_tasks.add_task(
+                self._run_create_ingestion,
+                company_id=company_id,
+                user_id=user_id,
+                file_id=file_id,
+                import_id=import_id,
                 content_bytes=content_bytes,
-                columns=final_columns,
-                max_mb=settings.IMPORT_MAX_FILE_MB,
-                max_rows=settings.IMPORT_MAX_ROWS,
-                max_columns=settings.IMPORT_MAX_COLUMNS,
-                max_cell_chars=settings.IMPORT_MAX_CELL_CHARS,
+                final_columns=final_columns,
+                mark_failed_on_error=True,
             )
+            return {
+                "id": str(file_id),
+                "status": "processing",
+                "inserted": 0,
+                "skipped": 0,
+            }
 
-            # Insert in batches of 1,000
-            batch: List[Dict[str, Any]] = []
-            for r in valid_rows:
-                row_doc = create_row_document(
-                    company_id=company_id,
-                    file_id=file_id,
-                    import_id=import_id,
-                    data=r,
-                )
-                batch.append(row_doc)
-                if len(batch) >= 1000:
-                    await self.repo.insert_rows_batch(batch)
-                    batch = []
-            if batch:
-                await self.repo.insert_rows_batch(batch)
-
-            # Compute stats
-            stats = await self.repo.compute_file_stats(company_id, file_id, final_columns)
-
-            # Update file record to "ready"
-            await self.repo.update_file_record(file_id, {
-                "status": "ready",
-                "row_count": len(valid_rows),
-                "stats": stats,
-            })
-
-        except Exception:
-            # Atomic rollback on any failure: delete rows and delete metadata record
-            try:
-                await self.repo.delete_rows_by_import(company_id, file_id, import_id)
-                await self.repo.delete_file_record(company_id, file_id)
-            except Exception:
-                pass
-            raise
-
-        # 8. Post-maintenance: bump schema_version, clear query cache, record audit
-        await self.tenant_repo.bump_schema_version(company_id)
-        await self.cache.clear_tenant(company_id)
-        try:
-            from app.core.cache import invalidate_company_cache
-            await invalidate_company_cache(company_id)
-        except Exception:
-            pass
-        try:
-            from app.core.cache import invalidate_company_cache
-            await invalidate_company_cache(company_id)
-        except Exception:
-            pass
-
-        await self._audit_log(
-            user_id=user_id,
+        inserted, skipped_count = await self._run_create_ingestion(
             company_id=company_id,
-            action="company_file.created",
-            target=str(file_id),
-            metadata={"inserted": len(valid_rows), "skipped": skipped_count},
+            user_id=user_id,
+            file_id=file_id,
+            import_id=import_id,
+            content_bytes=content_bytes,
+            final_columns=final_columns,
+            mark_failed_on_error=False,
         )
-
-        if self.file_connections_service:
-            try:
-                import asyncio
-                asyncio.create_task(self.file_connections_service.generate_suggestions(company_id))
-            except Exception:
-                pass
-
         return {
             "id": str(file_id),
             "status": "ready",
-            "inserted": len(valid_rows),
+            "inserted": inserted,
             "skipped": skipped_count,
         }
 
@@ -432,6 +527,71 @@ class CompanyFilesService:
 
         return await self.get_file_detail(company_id, file_id)
 
+    async def _run_upload_ingestion(
+        self,
+        company_id: str,
+        user_id: str,
+        file_id: str,
+        new_import_id: str,
+        content_bytes: bytes,
+        filename: str,
+        saved_columns: List[Dict[str, Any]],
+        upload_mode: str,
+        fallback_status: str = "ready",
+        re_raise: bool = False,
+    ) -> Tuple[int, int, List[Dict[str, Any]]]:
+        """Parse, insert rows, compute stats, and transition uploaded file to ready or fallback."""
+        try:
+            valid_rows, skipped_count, errors, _ = self.parser.parse_for_ingestion(
+                content_bytes=content_bytes,
+                columns=saved_columns,
+                max_mb=settings.IMPORT_MAX_FILE_MB,
+                max_rows=settings.IMPORT_MAX_ROWS,
+                max_columns=settings.IMPORT_MAX_COLUMNS,
+                max_cell_chars=settings.IMPORT_MAX_CELL_CHARS,
+            )
+
+            await self._insert_rows_in_batches(company_id, file_id, new_import_id, valid_rows)
+
+            if upload_mode == "replace":
+                await self.repo.delete_old_rows(company_id, file_id, keep_import_id=new_import_id)
+
+            total_rows = await self.repo.count_file_rows(company_id, file_id)
+            stats = await self.repo.compute_file_stats(company_id, file_id, saved_columns)
+
+            await self.repo.update_file_record(file_id, {
+                "status": "ready",
+                "row_count": total_rows,
+                "stats": stats,
+                "last_import_id": new_import_id,
+                "original_filename": filename,
+            })
+
+            await self._post_ingestion_cleanup(
+                company_id=company_id,
+                file_id=file_id,
+                user_id=user_id,
+                action="company_file.uploaded",
+                metadata={"inserted": len(valid_rows), "skipped": skipped_count, "mode": upload_mode},
+                run_enrichment=True,
+                run_connections=True,
+            )
+            return len(valid_rows), skipped_count, errors[:20]
+
+        except BaseException as exc:
+            logger.exception("Upload file ingestion failed for file_id=%s company_id=%s", file_id, company_id)
+            try:
+                await self.repo.delete_rows_by_import(company_id, file_id, new_import_id)
+                await self.repo.update_file_record(file_id, {
+                    "status": fallback_status,
+                    "error": str(exc)[:300],
+                })
+            except Exception:
+                pass
+            if re_raise:
+                raise
+            return 0, 0, []
+
     async def upload_file(
         self,
         company_id: str,
@@ -439,6 +599,7 @@ class CompanyFilesService:
         file_id: str,
         content_bytes: bytes,
         filename: str,
+        background_tasks: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Upload a new CSV for an existing file (replace or append mode)."""
         f = await self.repo.get_file_by_id(company_id, file_id)
@@ -456,95 +617,49 @@ class CompanyFilesService:
 
         saved_columns = f.get("columns", [])
         upload_mode = f.get("upload_mode", "replace")
+        fallback_status = "ready" if f.get("row_count", 0) > 0 else "failed"
         new_import_id = uuid.uuid4().hex
 
         # Mark status "processing"
         await self.repo.update_file_record(file_id, {"status": "processing"})
 
-        try:
-            valid_rows, skipped_count, errors, _ = self.parser.parse_for_ingestion(
+        if background_tasks is not None:
+            background_tasks.add_task(
+                self._run_upload_ingestion,
+                company_id=company_id,
+                user_id=user_id,
+                file_id=file_id,
+                new_import_id=new_import_id,
                 content_bytes=content_bytes,
-                columns=saved_columns,
-                max_mb=settings.IMPORT_MAX_FILE_MB,
-                max_rows=settings.IMPORT_MAX_ROWS,
-                max_columns=settings.IMPORT_MAX_COLUMNS,
-                max_cell_chars=settings.IMPORT_MAX_CELL_CHARS,
+                filename=filename,
+                saved_columns=saved_columns,
+                upload_mode=upload_mode,
+                fallback_status=fallback_status,
+                re_raise=False,
             )
+            return {
+                "inserted": 0,
+                "skipped": 0,
+                "errors": [],
+                "status": "processing",
+            }
 
-            # Insert valid rows in batches of 1,000
-            batch: List[Dict[str, Any]] = []
-            for r in valid_rows:
-                row_doc = create_row_document(
-                    company_id=company_id,
-                    file_id=file_id,
-                    import_id=new_import_id,
-                    data=r,
-                )
-                batch.append(row_doc)
-                if len(batch) >= 1000:
-                    await self.repo.insert_rows_batch(batch)
-                    batch = []
-            if batch:
-                await self.repo.insert_rows_batch(batch)
-
-            if upload_mode == "replace":
-                # Delete older rows after success
-                await self.repo.delete_old_rows(company_id, file_id, keep_import_id=new_import_id)
-
-            # Count total rows
-            total_rows = await self.repo.count_file_rows(company_id, file_id)
-            stats = await self.repo.compute_file_stats(company_id, file_id, saved_columns)
-
-            await self.repo.update_file_record(file_id, {
-                "status": "ready",
-                "row_count": total_rows,
-                "stats": stats,
-                "last_import_id": new_import_id,
-                "original_filename": filename,
-            })
-
-        except Exception:
-            # On failure: delete rows with new_import_id and revert status to ready
-            try:
-                await self.repo.delete_rows_by_import(company_id, file_id, new_import_id)
-                await self.repo.update_file_record(file_id, {"status": "ready"})
-            except Exception:
-                pass
-            raise
-
-        await self.tenant_repo.bump_schema_version(company_id)
-        await self.cache.clear_tenant(company_id)
-        try:
-            from app.core.cache import invalidate_company_cache
-            await invalidate_company_cache(company_id)
-        except Exception:
-            pass
-
-        await self._audit_log(
-            user_id=user_id,
+        inserted, skipped_count, errors = await self._run_upload_ingestion(
             company_id=company_id,
-            action="company_file.uploaded",
-            target=str(file_id),
-            metadata={"inserted": len(valid_rows), "skipped": skipped_count, "mode": upload_mode},
+            user_id=user_id,
+            file_id=file_id,
+            new_import_id=new_import_id,
+            content_bytes=content_bytes,
+            filename=filename,
+            saved_columns=saved_columns,
+            upload_mode=upload_mode,
+            fallback_status=fallback_status,
+            re_raise=True,
         )
-
-        if self.enrichment_worker:
-            try:
-                import asyncio
-                asyncio.create_task(self.enrichment_worker.on_file_updated(company_id, file_id))
-            except Exception:
-                pass
-        if self.file_connections_service:
-            try:
-                import asyncio
-                asyncio.create_task(self.file_connections_service.generate_suggestions(company_id))
-            except Exception:
-                pass
-
         return {
-            "inserted": len(valid_rows),
+            "inserted": inserted,
             "skipped": skipped_count,
-            "errors": errors[:20],
+            "errors": errors,
             "status": "ready",
         }
 
