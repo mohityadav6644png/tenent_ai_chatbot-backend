@@ -82,6 +82,13 @@ async def connect_to_mongodb():
     except Exception as exc:
         logger.warning(f"Could not connect to MongoDB or set indexes: {exc}")
 
+    try:
+        await business_database_writer["company_rows"].create_index(
+            [("company_id", ASCENDING), ("file_id", ASCENDING)]
+        )
+    except Exception as exc:
+        logger.warning(f"Could not create company_rows index: {exc}")
+
 
 async def close_mongodb_connection():
     for c in [client, business_reader_client, business_writer_client]:

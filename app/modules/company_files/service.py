@@ -146,6 +146,19 @@ class CompanyFilesService:
 
         await asyncio.gather(*(_insert_one(b) for b in batches))
 
+    async def _clear_tenant_cache(self, company_id: str) -> None:
+        """Invalidate L1 and L2 tenant caches without failing the caller on cache errors."""
+        try:
+            from app.infrastructure.azure.redis_cache import clear_tenant_cache
+            await clear_tenant_cache(company_id, self.cache)
+        except Exception as exc:
+            logger.warning("Failed to clear tenant cache for company_id=%s: %s", company_id, exc)
+            try:
+                from app.core.cache import invalidate_company_cache
+                await invalidate_company_cache(company_id)
+            except Exception:
+                pass
+
     async def _post_ingestion_cleanup(
         self,
         company_id: str,
@@ -158,12 +171,7 @@ class CompanyFilesService:
     ) -> None:
         """Bump schema version, invalidate caches, audit log, and trigger async hooks."""
         await self.tenant_repo.bump_schema_version(company_id)
-        await self.cache.clear_tenant(company_id)
-        try:
-            from app.core.cache import invalidate_company_cache
-            await invalidate_company_cache(company_id)
-        except Exception:
-            pass
+        await self._clear_tenant_cache(company_id)
 
         await self._audit_log(
             user_id=user_id,
@@ -361,25 +369,7 @@ class CompanyFilesService:
         )
         file_id = await self.repo.create_file_record(file_doc)
 
-        # 7. Run ingestion in background when BackgroundTasks is provided (avoids HTTP timeouts)
-        if background_tasks is not None:
-            background_tasks.add_task(
-                self._run_create_ingestion,
-                company_id=company_id,
-                user_id=user_id,
-                file_id=file_id,
-                import_id=import_id,
-                content_bytes=content_bytes,
-                final_columns=final_columns,
-                mark_failed_on_error=True,
-            )
-            return {
-                "id": str(file_id),
-                "status": "processing",
-                "inserted": 0,
-                "skipped": 0,
-            }
-
+        # 7. Run ingestion directly so files are immediately ready and never orphaned in "processing"
         inserted, skipped_count = await self._run_create_ingestion(
             company_id=company_id,
             user_id=user_id,
@@ -503,12 +493,7 @@ class CompanyFilesService:
         if doc_updates:
             await self.repo.update_file_record(file_id, doc_updates)
             await self.tenant_repo.bump_schema_version(company_id)
-            await self.cache.clear_tenant(company_id)
-            try:
-                from app.core.cache import invalidate_company_cache
-                await invalidate_company_cache(company_id)
-            except Exception:
-                pass
+            await self._clear_tenant_cache(company_id)
 
             await self._audit_log(
                 user_id=user_id,
@@ -623,27 +608,6 @@ class CompanyFilesService:
         # Mark status "processing"
         await self.repo.update_file_record(file_id, {"status": "processing"})
 
-        if background_tasks is not None:
-            background_tasks.add_task(
-                self._run_upload_ingestion,
-                company_id=company_id,
-                user_id=user_id,
-                file_id=file_id,
-                new_import_id=new_import_id,
-                content_bytes=content_bytes,
-                filename=filename,
-                saved_columns=saved_columns,
-                upload_mode=upload_mode,
-                fallback_status=fallback_status,
-                re_raise=False,
-            )
-            return {
-                "inserted": 0,
-                "skipped": 0,
-                "errors": [],
-                "status": "processing",
-            }
-
         inserted, skipped_count, errors = await self._run_upload_ingestion(
             company_id=company_id,
             user_id=user_id,
@@ -669,23 +633,26 @@ class CompanyFilesService:
         if not f:
             raise NotFoundError("File not found or does not belong to your company.")
 
-        await self.repo.delete_all_file_rows(company_id, file_id)
+        try:
+            await self.repo.delete_all_file_rows(company_id, file_id)
+        except Exception as exc:
+            logger.warning(
+                "Failed to delete rows for file_id=%s company_id=%s (continuing metadata cleanup): %s",
+                file_id,
+                company_id,
+                exc,
+            )
+
         await self.repo.delete_file_record(company_id, file_id)
 
         if self.enrichment_worker:
             try:
-                import asyncio
                 asyncio.create_task(self.enrichment_worker.on_file_deleted(company_id, file_id))
             except Exception:
                 pass
 
         await self.tenant_repo.bump_schema_version(company_id)
-        await self.cache.clear_tenant(company_id)
-        try:
-            from app.core.cache import invalidate_company_cache
-            await invalidate_company_cache(company_id)
-        except Exception:
-            pass
+        await self._clear_tenant_cache(company_id)
 
         await self._audit_log(
             user_id=user_id,
