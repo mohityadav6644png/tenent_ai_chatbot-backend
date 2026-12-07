@@ -5,7 +5,7 @@ Document model definitions for conversations, messages, queries, and feedback in
 
 from datetime import datetime, timezone
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from bson import ObjectId
 
 

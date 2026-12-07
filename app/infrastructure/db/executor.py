@@ -61,6 +61,20 @@ def _convert_extended_json(val: Any) -> Any:
     return val
 
 
+def _get_field_value(doc: Dict[str, Any], path: str) -> Any:
+    if path in doc:
+        return doc[path]
+    if "." not in path:
+        return None
+    cur: Any = doc
+    for part in path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
 def _to_scalar(val: Any) -> Any:
     if isinstance(val, datetime):
         return val.isoformat()
@@ -166,7 +180,7 @@ class MongoExecutor:
 
         col_names = columns or (list(docs[0].keys()) if docs else [])
         col_defs = [{"name": c, "type": "string"} for c in col_names]
-        rows = [[_to_scalar(d.get(c)) for c in col_names] for d in docs]
+        rows = [[_to_scalar(_get_field_value(d, c)) for c in col_names] for d in docs]
         return col_defs, rows, truncated
 
 

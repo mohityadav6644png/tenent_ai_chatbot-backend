@@ -191,6 +191,48 @@ def _coerce_filter_value(val_str: str, field: str, op: str, field_type: Optional
     return {f"${op}": coerced}
 
 
+def _safe_output_key(field_name: str, known_fields: Set[str], used_keys: Set[str]) -> str:
+    """Convert a potentially dotted field path into a valid, readable MongoDB output key."""
+    if "." not in field_name:
+        return field_name
+    leaf = field_name.split(".")[-1]
+    if leaf and leaf not in known_fields and leaf not in used_keys:
+        return leaf
+    return field_name.replace(".", "_")
+
+
+def _collect_join_ids(
+    used_fields: List[str],
+    collection: str,
+    catalog_data: Dict[str, Any],
+) -> List[str]:
+    """Return active connection IDs whose alias is referenced by any used field."""
+    candidates: List[Dict[str, Any]] = []
+    for c in catalog_data.get("connections", []):
+        left_slug = c.get("left_file_slug")
+        if not left_slug or left_slug == collection:
+            candidates.append(c)
+    for f in catalog_data.get("files", []):
+        if f.get("slug") == collection or f.get("name") == collection:
+            candidates.extend(f.get("connections", []))
+            break
+
+    join_ids: List[str] = []
+    seen: Set[str] = set()
+    for c in candidates:
+        alias = c.get("alias")
+        cid = c.get("id") or c.get("_id")
+        if not alias or not cid:
+            continue
+        prefix = f"{alias}."
+        if any(uf.startswith(prefix) for uf in used_fields):
+            cid_str = str(cid)
+            if cid_str not in seen:
+                seen.add(cid_str)
+                join_ids.append(cid_str)
+    return join_ids
+
+
 def translate_plan_to_query(
     plan: QueryPlan,
     catalog: Optional[Dict[str, Any]] = None,
@@ -246,6 +288,7 @@ def translate_plan_to_query(
                 col_fields[k] = {"type": "string"}
 
     pipeline: List[Dict[str, Any]] = []
+    used_fields: List[str] = []
 
     # 1. $match stage from filters
     if plan.filters:
@@ -259,6 +302,7 @@ def translate_plan_to_query(
                 raise SqlValidationFailedError(f"Field '{field_name}' is not in catalog for '{collection}'.")
             if "company_id" in field_name:
                 raise SqlValidationFailedError("Referencing company_id in filters is forbidden.")
+            used_fields.append(field_name)
 
             field_type = col_fields.get(field_name, {}).get("type")
 
@@ -309,11 +353,17 @@ def translate_plan_to_query(
             raise SqlValidationFailedError("Plan exceeds maximum of 4 metrics.")
 
         # Validate group_by fields
+        group_out_keys: Dict[str, str] = {}
+        used_out_keys: Set[str] = {m.as_name for m in plan.metrics}
         for idx, gf in enumerate(plan.group_by):
             res_gf = _resolve_field(gf, known_fields)
             if res_gf not in known_fields:
                 raise SqlValidationFailedError(f"group_by field '{gf}' is not in catalog for '{collection}'.")
             plan.group_by[idx] = res_gf
+            used_fields.append(res_gf)
+            out_k = _safe_output_key(res_gf, known_fields, used_out_keys)
+            group_out_keys[res_gf] = out_k
+            used_out_keys.add(out_k)
 
         # Validate date_bucket
         if plan.date_bucket:
@@ -324,6 +374,7 @@ def translate_plan_to_query(
             if not _is_date_field(db_field, db_type):
                 raise SqlValidationFailedError(f"date_bucket field '{db_field}' must be a date field.")
             plan.date_bucket.field = db_field
+            used_fields.append(db_field)
 
         # Build group _id
         group_id: Any = None
@@ -332,14 +383,15 @@ def translate_plan_to_query(
             if not plan.group_by:
                 group_id = trunc_expr
             else:
-                group_id = {gf: f"${gf}" for gf in plan.group_by}
-                date_key = plan.date_bucket.field if plan.date_bucket.field not in group_id else f"{plan.date_bucket.field}_{plan.date_bucket.unit}"
+                group_id = {group_out_keys[gf]: f"${gf}" for gf in plan.group_by}
+                raw_date_key = _safe_output_key(plan.date_bucket.field, known_fields, set(group_id.keys()))
+                date_key = raw_date_key if raw_date_key not in group_id else f"{raw_date_key}_{plan.date_bucket.unit}"
                 group_id[date_key] = trunc_expr
         elif plan.group_by:
             if len(plan.group_by) == 1:
                 group_id = f"${plan.group_by[0]}"
             else:
-                group_id = {gf: f"${gf}" for gf in plan.group_by}
+                group_id = {group_out_keys[gf]: f"${gf}" for gf in plan.group_by}
         else:
             group_id = None
 
@@ -362,6 +414,7 @@ def translate_plan_to_query(
                             t1 = col_fields.get(f1, {}).get("type")
                             t2 = col_fields.get(f2, {}).get("type")
                             if _is_numeric_field(f1, t1) and _is_numeric_field(f2, t2):
+                                used_fields.extend([f1, f2])
                                 group_stage[as_name] = {f"${m.fn}": {"$multiply": [f"${f1}", f"${f2}"]}}
                                 continue
 
@@ -371,6 +424,7 @@ def translate_plan_to_query(
                 f_type = col_fields.get(res_m_field, {}).get("type")
                 if not _is_numeric_field(res_m_field, f_type):
                     raise SqlValidationFailedError(f"Metric function '{m.fn}' requires a numeric field, got '{m.field}'.")
+                used_fields.append(res_m_field)
                 group_stage[as_name] = {f"${m.fn}": f"${res_m_field}"}
 
         pipeline.append({"$group": group_stage})
@@ -379,25 +433,28 @@ def translate_plan_to_query(
         proj_stage: Dict[str, Any] = {"_id": 0}
         if plan.date_bucket:
             if not plan.group_by:
-                bucket_name = plan.date_bucket.field
+                bucket_name = _safe_output_key(plan.date_bucket.field, known_fields, used_out_keys)
                 proj_stage[bucket_name] = "$_id"
                 output_columns.append(bucket_name)
             else:
                 for gf in plan.group_by:
-                    proj_stage[gf] = f"$_id.{gf}"
-                    output_columns.append(gf)
-                date_key = plan.date_bucket.field if plan.date_bucket.field not in plan.group_by else f"{plan.date_bucket.field}_{plan.date_bucket.unit}"
+                    gk = group_out_keys[gf]
+                    proj_stage[gk] = f"$_id.{gk}"
+                    output_columns.append(gk)
+                raw_date_key = _safe_output_key(plan.date_bucket.field, known_fields, set(group_out_keys.values()))
+                date_key = raw_date_key if raw_date_key not in group_out_keys.values() else f"{raw_date_key}_{plan.date_bucket.unit}"
                 proj_stage[date_key] = f"$_id.{date_key}"
                 output_columns.append(date_key)
         elif plan.group_by:
             if len(plan.group_by) == 1:
-                col_name = plan.group_by[0]
+                col_name = group_out_keys[plan.group_by[0]]
                 proj_stage[col_name] = "$_id"
                 output_columns.append(col_name)
             else:
                 for gf in plan.group_by:
-                    proj_stage[gf] = f"$_id.{gf}"
-                    output_columns.append(gf)
+                    gk = group_out_keys[gf]
+                    proj_stage[gk] = f"$_id.{gk}"
+                    output_columns.append(gk)
 
         for m in plan.metrics:
             proj_stage[m.as_name] = f"${m.as_name}"
@@ -417,9 +474,18 @@ def translate_plan_to_query(
             selected = selected[:10]
 
         proj_stage = {"_id": 0}
+        used_sel_keys: Set[str] = set()
         for sel in selected:
-            proj_stage[sel] = 1
-            output_columns.append(sel)
+            used_fields.append(sel)
+            if "." in sel:
+                out_sel = _safe_output_key(sel, known_fields, used_sel_keys)
+                used_sel_keys.add(out_sel)
+                proj_stage[out_sel] = f"${sel}"
+                output_columns.append(out_sel)
+            else:
+                used_sel_keys.add(sel)
+                proj_stage[sel] = 1
+                output_columns.append(sel)
 
     # 3. $sort stage
     if plan.sort:
@@ -437,13 +503,15 @@ def translate_plan_to_query(
                     sort_doc[sort_field] = direction
                 elif len(plan.group_by) == 1 and sort_field == plan.group_by[0]:
                     sort_doc["_id"] = direction
-                elif isinstance(group_id, dict) and sort_field in group_id:
-                    sort_doc[f"_id.{sort_field}"] = direction
+                elif isinstance(group_id, dict) and group_out_keys.get(sort_field) in group_id:
+                    sort_doc[f"_id.{group_out_keys[sort_field]}"] = direction
                 else:
+                    used_fields.append(sort_field)
                     sort_doc[sort_field] = direction
             else:
                 if sort_field not in known_fields:
                     raise SqlValidationFailedError(f"Sort field '{raw_sort_field}' not in catalog for '{collection}'.")
+                used_fields.append(sort_field)
                 sort_doc[sort_field] = direction
         if sort_doc:
             pipeline.append({"$sort": sort_doc})
@@ -457,5 +525,8 @@ def translate_plan_to_query(
     # 5. Final $project stage
     pipeline.append({"$project": proj_stage})
 
-    query_spec = {"collection": collection, "pipeline": pipeline}
+    query_spec: Dict[str, Any] = {"collection": collection, "pipeline": pipeline}
+    join_ids = _collect_join_ids(used_fields, collection, catalog_data)
+    if join_ids:
+        query_spec["joins"] = join_ids
     return query_spec, output_columns
