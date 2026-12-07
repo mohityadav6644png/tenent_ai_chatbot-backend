@@ -228,6 +228,9 @@ def send_verification_email(email: str, username: str, token: str):
     subject = f"Verify your email - {settings.APP_NAME}"
     text = f"Hello {username},\n\nPlease verify your email:\n{verify_url}"
     html = f"<p>Hello {username},</p><p><a href='{verify_url}'>Verify Email</a></p>"
+    if settings.EMAIL_BACKEND.lower() != "smtp":
+        logger.info(f"[EMAIL:{settings.EMAIL_BACKEND.upper()}] To: {email} | Subject: {subject}\n{text}")
+        return True
     return _send_email_smtp(email, subject, html, text)
 
 

@@ -45,8 +45,13 @@ async def register_user(username: str, email: str, password: str, name: Optional
 
 
 async def verify_email(token: str) -> dict:
-    payload = decode_token(token)
+    try:
+        payload = decode_token(token)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid or expired verification token.")
     email = payload.get("sub")
+    if not email:
+        raise HTTPException(status_code=400, detail="Invalid verification token.")
     user = await users_collection.find_one({"email": email.lower()})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")

@@ -632,6 +632,14 @@ class CompanyFilesService:
         f = await self.repo.get_file_by_id(company_id, file_id)
         if not f:
             raise NotFoundError("File not found or does not belong to your company.")
+        if (
+            settings.DEMO_MODE
+            and settings.ENVIRONMENT != "testing"
+            and (f.get("is_demo_protected") or f.get("slug") in settings.DEMO_PROTECTED_FILE_SLUGS)
+        ):
+            raise ValidationError(
+                "Pre-seeded demo files cannot be deleted in demo mode. Upload your own CSV file to test deletion."
+            )
 
         try:
             await self.repo.delete_all_file_rows(company_id, file_id)

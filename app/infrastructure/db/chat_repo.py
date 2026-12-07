@@ -27,13 +27,42 @@ class MongoChatRepository:
         oid = ObjectId(company_id) if ObjectId.is_valid(company_id) else company_id
         return await tenants_collection.find_one({"_id": oid})
 
-    async def check_and_increment_rate_limits(self, company_id: str, user_id: str) -> None:
+    async def check_and_increment_rate_limits(
+        self, company_id: str, user_id: str, client_ip: Optional[str] = None
+    ) -> None:
+        is_demo_active = bool(
+            settings.DEMO_MODE
+            and settings.ENVIRONMENT != "testing"
+            and str(company_id) == settings.DEMO_TENANT_ID
+        )
+        user_limit = (
+            min(settings.RATE_LIMIT_USER_PER_MINUTE, settings.DEMO_RATE_LIMIT_USER_PER_MINUTE)
+            if is_demo_active
+            else settings.RATE_LIMIT_USER_PER_MINUTE
+        )
+        tenant_limit = (
+            min(settings.RATE_LIMIT_TENANT_PER_MINUTE, settings.DEMO_RATE_LIMIT_TENANT_PER_MINUTE)
+            if is_demo_active
+            else settings.RATE_LIMIT_TENANT_PER_MINUTE
+        )
+
+        # 0. Per-IP protection in public demo mode
+        if is_demo_active and client_ip:
+            ip_key = f"rate:demo_ip:{client_ip}"
+            ip_count = await self._cache.incr(ip_key)
+            if ip_count == 1:
+                await self._cache.expire(ip_key, 60)
+            if ip_count > settings.DEMO_RATE_LIMIT_IP_PER_MINUTE:
+                raise RateLimitedError(
+                    "Demo IP rate limit exceeded. Please wait a minute.", retry_after=60
+                )
+
         # 1. Per user per minute
         u_key = f"rate:user:{user_id}"
         u_count = await self._cache.incr(u_key)
         if u_count == 1:
             await self._cache.expire(u_key, 60)
-        if u_count > settings.RATE_LIMIT_USER_PER_MINUTE:
+        if u_count > user_limit:
             raise RateLimitedError("User rate limit exceeded. Please wait a minute.", retry_after=60)
 
         # 2. Per tenant per minute
@@ -41,7 +70,7 @@ class MongoChatRepository:
         t_count = await self._cache.incr(t_key)
         if t_count == 1:
             await self._cache.expire(t_key, 60)
-        if t_count > settings.RATE_LIMIT_TENANT_PER_MINUTE:
+        if t_count > tenant_limit:
             raise RateLimitedError("Organization rate limit exceeded. Please wait a minute.", retry_after=60)
 
         # 3. Monthly tenant query & token budget check

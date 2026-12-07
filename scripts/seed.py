@@ -44,8 +44,8 @@ async def seed_app_data():
 
     # 1. Tenants
     tenants = [
-        {"_id": ACME_ID, "name": "Acme Traders", "status": "active", "monthly_query_limit": 10000, "queries_month": 42, "schema_version": 1, "created_at": now},
-        {"_id": BHARAT_ID, "name": "Bharat Foods", "status": "active", "monthly_query_limit": 10000, "queries_month": 15, "schema_version": 1, "created_at": now},
+        {"_id": ACME_ID, "name": "Acme Traders", "status": "active", "monthly_query_limit": 10000, "monthly_token_limit": 500000, "queries_month": 42, "schema_version": 1, "created_at": now},
+        {"_id": BHARAT_ID, "name": "Bharat Foods", "status": "active", "monthly_query_limit": 10000, "monthly_token_limit": 500000, "queries_month": 15, "schema_version": 1, "created_at": now},
         {"_id": SUSPENDED_ID, "name": "Global Retail", "status": "suspended", "monthly_query_limit": 5000, "queries_month": 0, "schema_version": 1, "created_at": now},
     ]
     for t in tenants:

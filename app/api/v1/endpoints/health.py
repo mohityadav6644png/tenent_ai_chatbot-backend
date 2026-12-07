@@ -116,4 +116,9 @@ async def internal_health(
 @router.get("/health")
 async def health():
     db_connected = await check_db_health()
-    return {"status": "healthy" if db_connected else "degraded", "database_connected": db_connected, "environment": settings.ENVIRONMENT}
+    return {
+        "status": "healthy" if db_connected else "degraded",
+        "database_connected": db_connected,
+        "environment": settings.ENVIRONMENT,
+        "demo_mode": settings.DEMO_MODE,
+    }

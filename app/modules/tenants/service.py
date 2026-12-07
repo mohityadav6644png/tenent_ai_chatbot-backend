@@ -5,6 +5,7 @@ Super-admin tenant lifecycle: onboarding with admin invite, suspend, reactivate,
 
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
+from app.core.config import settings
 from app.core.email import send_tenant_onboarding_email
 from app.core.exceptions import (
     NotFoundError,
@@ -120,6 +121,8 @@ class TenantService:
         return {"id": tenant_id, "name": tenant["name"], "status": tenant["status"], "stats": stats, "admins": admins}
 
     async def suspend_tenant(self, tenant_id: str, actor: str = "super_admin") -> Dict[str, str]:
+        if settings.DEMO_MODE and settings.ENVIRONMENT != "testing" and str(tenant_id) == settings.DEMO_TENANT_ID:
+            raise ValidationError("The demo organization cannot be suspended in demo mode.")
         tenant = await self.repo.get_tenant_by_id(tenant_id)
         if not tenant:
             raise NotFoundError("Tenant not found.")

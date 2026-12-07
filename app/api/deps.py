@@ -167,8 +167,11 @@ async def verify_csrf(
 
     if request.method in ["POST", "PUT", "PATCH", "DELETE"]:
         path = request.url.path
+        if path.startswith("/api/"):
+            path = path[4:]
         if path in [
             "/v1/auth/login",
+            "/v1/auth/demo-login",
             "/v1/auth/accept-invite",
             "/v1/auth/super_login",
             "/v1/auth/register",

@@ -74,19 +74,20 @@ def create_app() -> FastAPI:
             finally:
                 request_id_ctx.reset(token)
 
-    origins = [
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "https://tenent-ai-chatbot-frontend-eta.vercel.app",
+    default_origins = [
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "https://tenent-ai-chatbot-frontend-eta.vercel.app",
     ]
+    origins = list(dict.fromkeys([*default_origins, *(settings.ALLOWED_ORIGINS or [])]))
 
     app.add_middleware(RequestIdAndSecurityMiddleware)
     app.add_middleware(
-    CORSMiddleware,
-    allow_origins=origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
     register_error_handlers(app)

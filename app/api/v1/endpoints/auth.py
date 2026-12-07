@@ -10,6 +10,7 @@ from app.api.deps import bearer_scheme, get_auth_service, get_tenant_context, ve
 from app.api.v1.schemas.auth import (
     AcceptInviteRequest,
     AcceptInviteResponse,
+    DemoLoginRequest,
     ForgotPasswordRequest,
     LoginRequest,
     LoginResponse,
@@ -35,14 +36,35 @@ from app.modules.auth.service import (
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
 
+def _set_auth_cookies(response: Response, access_token: str, csrf_token: str) -> None:
+    response.set_cookie(key="access_token", value=access_token, httponly=True, secure=settings.COOKIE_SECURE, samesite="lax", max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, path="/")
+    response.set_cookie(key="session", value=access_token, httponly=True, secure=settings.COOKIE_SECURE, samesite="lax", max_age=settings.SESSION_TTL_MINUTES * 60, path="/")
+    response.set_cookie(key="csrf_token", value=csrf_token, httponly=False, secure=settings.COOKIE_SECURE, samesite="lax", max_age=settings.SESSION_TTL_MINUTES * 60, path="/")
+
+
 @router.post("/login", response_model=LoginResponse)
 async def login(data: LoginRequest, request: Request, response: Response, service: AuthService = Depends(get_auth_service)):
     ip = request.client.host if request.client else "127.0.0.1"
     ua = request.headers.get("User-Agent", "unknown")
     user_profile, access_token, refresh_token, csrf_token = await service.login(email=data.email, password=data.password, ip=ip, user_agent=ua)
-    response.set_cookie(key="access_token", value=access_token, httponly=True, secure=settings.COOKIE_SECURE, samesite="lax", max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, path="/")
-    response.set_cookie(key="session", value=access_token, httponly=True, secure=settings.COOKIE_SECURE, samesite="lax", max_age=settings.SESSION_TTL_MINUTES * 60, path="/")
-    response.set_cookie(key="csrf_token", value=csrf_token, httponly=False, secure=settings.COOKIE_SECURE, samesite="lax", max_age=settings.SESSION_TTL_MINUTES * 60, path="/")
+    _set_auth_cookies(response, access_token, csrf_token)
+    return {
+        "user": user_profile,
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+    }
+
+
+@router.post("/demo-login", response_model=LoginResponse)
+async def demo_login(data: DemoLoginRequest, request: Request, response: Response, service: AuthService = Depends(get_auth_service)):
+    """One-click demo authentication when DEMO_MODE is enabled."""
+    if not settings.DEMO_MODE:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Demo login is disabled.")
+    ip = request.client.host if request.client else "127.0.0.1"
+    ua = request.headers.get("User-Agent", "unknown")
+    user_profile, access_token, refresh_token, csrf_token = await service.demo_login(role=data.role, ip=ip, user_agent=ua)
+    _set_auth_cookies(response, access_token, csrf_token)
     return {
         "user": user_profile,
         "access_token": access_token,

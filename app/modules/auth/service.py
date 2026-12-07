@@ -69,22 +69,65 @@ class AuthService:
             company_name = tenant.get("name")
 
         await self.repo.clear_failed_login(email, ip)
+        return await self._issue_login_session(user=user, company_name=company_name, ip=ip, user_agent=user_agent)
 
+    async def demo_login(
+        self, role: str, ip: str = "127.0.0.1", user_agent: str = "unknown"
+    ) -> Tuple[Dict[str, Any], str, str, str]:
+        """Authenticate as a pre-seeded demo account without password when DEMO_MODE is active."""
+        role_candidates = {
+            "employee": ["demo@example.com", "employee@acme.in"],
+            "company_admin": ["companyadmin@example.com", "asha@acme.in"],
+            "super_admin": ["superadmin@example.com", "owner@platform.com"],
+        }
+        emails = role_candidates.get(role)
+        if not emails:
+            raise ValidationError("Unsupported demo role.")
+
+        user = None
+        for candidate_email in emails:
+            found = await self.repo.get_user_by_email(candidate_email)
+            if found and found.get("is_active", True):
+                user = found
+                break
+
+        if not user:
+            raise InvalidCredentialsError("Demo account is not seeded yet. Run scripts/seed.py.")
+
+        company_name = None
+        cid = user.get("company_id")
+        if cid:
+            tenant = await self.repo.get_tenant_by_id(cid)
+            if not tenant or tenant.get("status") == "suspended":
+                raise UnauthenticatedError("Demo tenant account is suspended or inactive.")
+            company_name = tenant.get("name")
+
+        return await self._issue_login_session(user=user, company_name=company_name, ip=ip, user_agent=user_agent)
+
+    async def _issue_login_session(
+        self,
+        user: Dict[str, Any],
+        company_name: Optional[str],
+        ip: str = "127.0.0.1",
+        user_agent: str = "unknown",
+    ) -> Tuple[Dict[str, Any], str, str, str]:
         uid = str(user["_id"])
         role = user.get("role", "employee")
+        cid = user.get("company_id")
+        email = user["email"]
         name = user.get("name") or user.get("username") or email.split("@")[0]
 
-        # 2. Generate JWT Access and Refresh Tokens
+        # Generate JWT Access and Refresh Tokens
         access_token = create_access_token(
             user_id=uid,
             role=role,
             company_id=cid,
-            email=user["email"],
+            email=email,
             name=name,
         )
         refresh_token = create_refresh_token(user_id=uid)
 
-        # 3. Create session record for session tracking
+        # Create session record for session tracking
         raw_token = generate_opaque_token(32)
         token_hash = hash_token(raw_token)
         session_doc = create_session_document(
@@ -101,7 +144,7 @@ class AuthService:
         user_profile = {
             "id": uid,
             "name": name,
-            "email": user["email"],
+            "email": email,
             "role": role,
             "company_name": company_name,
             "is_verified": user.get("is_verified", False),

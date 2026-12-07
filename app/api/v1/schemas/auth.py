@@ -71,6 +71,10 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class DemoLoginRequest(BaseModel):
+    role: str = Field(..., pattern="^(employee|company_admin|super_admin)$")
+
+
 class RegisterRequest(BaseModel):
     username: str
     email: EmailStr

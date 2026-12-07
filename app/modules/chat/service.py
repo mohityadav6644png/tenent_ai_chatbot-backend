@@ -94,6 +94,7 @@ class QueryService:
         history: List[Dict[str, str]],
         conversation_id: Optional[str] = None,
         background_tasks: Optional[Any] = None,
+        client_ip: Optional[str] = None,
     ) -> Dict[str, Any]:
         from app.core.metrics import get_current_metrics, init_request_metrics
         metrics = get_current_metrics()
@@ -108,6 +109,7 @@ class QueryService:
                 history=history,
                 conversation_id=conversation_id,
                 background_tasks=background_tasks,
+                client_ip=client_ip,
             )
         except Exception:
             metrics.finish(status="error", cache_status="miss")
@@ -121,12 +123,19 @@ class QueryService:
         history: List[Dict[str, str]],
         conversation_id: Optional[str] = None,
         background_tasks: Optional[Any] = None,
+        client_ip: Optional[str] = None,
     ) -> Dict[str, Any]:
         start_time = time.time()
         from app.core.metrics import measure_stage, get_current_metrics
         metrics = get_current_metrics()
         with measure_stage("audit"):
-            await self.repo.check_and_increment_rate_limits(company_id, user_id)
+            if client_ip is not None:
+                try:
+                    await self.repo.check_and_increment_rate_limits(company_id, user_id, client_ip=client_ip)
+                except TypeError:
+                    await self.repo.check_and_increment_rate_limits(company_id, user_id)
+            else:
+                await self.repo.check_and_increment_rate_limits(company_id, user_id)
 
         # 2. Progressive profiling check
         profile = None

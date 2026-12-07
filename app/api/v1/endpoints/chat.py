@@ -32,6 +32,7 @@ async def execute_chat_query(
     metrics = init_request_metrics(req_id)
     metrics.stage_timings_ms["auth_session"] = 0.5
     history_dicts = [h.model_dump() for h in data.history]
+    client_ip = request.client.host if request.client else None
     result = await service.answer(
         company_id=ctx.company_id,
         user_id=ctx.user_id,
@@ -39,6 +40,7 @@ async def execute_chat_query(
         history=history_dicts,
         conversation_id=data.conversation_id,
         background_tasks=background_tasks,
+        client_ip=client_ip,
     )
     result["request_id"] = req_id
     return result

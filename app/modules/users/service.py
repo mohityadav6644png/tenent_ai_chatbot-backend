@@ -4,6 +4,7 @@ Company admin user operations scoped strictly to the authenticated tenant.
 """
 
 from typing import Any, Dict
+from app.core.config import settings
 from app.core.email import send_invite_email
 from app.core.exceptions import (
     InviteExistsError,
@@ -122,6 +123,9 @@ class UserService:
         user = await self.repo.get_company_user_by_id(company_id, target_user_id)
         if not user:
             raise NotFoundError("User not found.")
+        protected = {e.lower() for e in settings.DEMO_PROTECTED_EMAILS}
+        if settings.DEMO_MODE and settings.ENVIRONMENT != "testing" and (user.get("email") or "").lower() in protected:
+            raise ValidationError("Pre-seeded demo accounts cannot be deactivated in demo mode.")
         if user.get("role") in ["admin", "company_admin"]:
             active_admins = await self.repo.count_company_active_admins(company_id)
             if active_admins <= 1:

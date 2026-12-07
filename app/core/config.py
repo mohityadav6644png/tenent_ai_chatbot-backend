@@ -197,6 +197,27 @@ class Settings(BaseSettings):
     PROFILE_CATEGORY_MAX_DISTINCT: int = 50
     MODERATION_MAX_FLAGGED_CELL_RATIO: float = 0.02
 
+    # Public Resume Demo & Sandbox Guardrails
+    DEMO_MODE: bool = True
+    DEMO_TENANT_ID: str = "11111111-1111-1111-1111-111111111111"
+    DEMO_RATE_LIMIT_USER_PER_MINUTE: int = 12
+    DEMO_RATE_LIMIT_TENANT_PER_MINUTE: int = 60
+    DEMO_RATE_LIMIT_IP_PER_MINUTE: int = 20
+    DEMO_MAX_OUTPUT_TOKENS: int = 512
+    DEMO_PROTECTED_EMAILS: List[str] = [
+        "demo@example.com",
+        "companyadmin@example.com",
+        "superadmin@example.com",
+        "owner@platform.com",
+        "asha@acme.in",
+        "employee@acme.in",
+    ]
+    DEMO_PROTECTED_FILE_SLUGS: List[str] = [
+        "products",
+        "sales_orders",
+        "warehouse_stock",
+    ]
+
     model_config = SettingsConfigDict(
         env_file=(str(BASE_DIR / ".env"), ".env"),
         env_file_encoding="utf-8",
