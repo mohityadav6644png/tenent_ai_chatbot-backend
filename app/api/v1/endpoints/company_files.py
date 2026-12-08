@@ -160,10 +160,28 @@ async def delete_company_file(
     ctx: TenantContext = Depends(require_roles("company_admin")),
     svc: CompanyFilesService = Depends(get_company_files_service),
 ) -> Response:
-    """Delete a company file and all its associated rows."""
+    """Soft-delete a company file."""
     await svc.delete_file(
         company_id=str(ctx.company_id),
         user_id=str(ctx.user_id),
         file_id=id,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{id}/restore",
+    response_model=CompanyFileDetailResponse,
+    dependencies=[Depends(verify_csrf)],
+)
+async def restore_company_file(
+    id: str,
+    ctx: TenantContext = Depends(require_roles("company_admin")),
+    svc: CompanyFilesService = Depends(get_company_files_service),
+) -> Dict[str, Any]:
+    """Restore a soft-deleted company file."""
+    return await svc.restore_file(
+        company_id=str(ctx.company_id),
+        user_id=str(ctx.user_id),
+        file_id=id,
+    )

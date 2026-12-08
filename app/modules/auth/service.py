@@ -76,9 +76,8 @@ class AuthService:
     ) -> Tuple[Dict[str, Any], str, str, str]:
         """Authenticate as a pre-seeded demo account without password when DEMO_MODE is active."""
         role_candidates = {
-            "employee": ["demo@example.com", "employee@acme.in"],
-            "company_admin": ["companyadmin@example.com", "asha@acme.in"],
-            "super_admin": ["superadmin@example.com", "owner@platform.com"],
+            "employee": ["demo@example.com", "staff@brightpath.in", "employee@acme.in"],
+            "company_admin": ["companyadmin@example.com", "admin@brightpath.in", "asha@acme.in"],
         }
         emails = role_candidates.get(role)
         if not emails:

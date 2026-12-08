@@ -45,29 +45,37 @@ class MongoCompanyFilesRepository:
 
     async def list_files(self, company_id: str) -> List[Dict[str, Any]]:
         cursor = self.files_coll.find(
-            {"company_id": str(company_id)}
+            {"company_id": str(company_id), "is_deleted": {"$ne": True}}
         ).sort("updated_at", DESCENDING)
         return await cursor.to_list(length=100)
 
     async def get_file_by_id(self, company_id: str, file_id: str) -> Optional[Dict[str, Any]]:
         oid = ObjectId(file_id) if ObjectId.is_valid(file_id) else file_id
+        return await self.files_coll.find_one(
+            {"company_id": str(company_id), "_id": oid, "is_deleted": {"$ne": True}}
+        )
+
+    async def get_file_by_id_including_deleted(self, company_id: str, file_id: str) -> Optional[Dict[str, Any]]:
+        oid = ObjectId(file_id) if ObjectId.is_valid(file_id) else file_id
         return await self.files_coll.find_one({"company_id": str(company_id), "_id": oid})
 
     async def get_file_by_slug(self, company_id: str, slug: str) -> Optional[Dict[str, Any]]:
         return await self.files_coll.find_one(
-            {"company_id": str(company_id), "slug": slug.strip().lower()}
+            {"company_id": str(company_id), "slug": slug.strip().lower(), "is_deleted": {"$ne": True}}
         )
 
     async def get_file_by_name(self, company_id: str, name: str) -> Optional[Dict[str, Any]]:
         return await self.files_coll.find_one({
             "company_id": str(company_id),
             "name": {"$regex": f"^{re.escape(name.strip())}$", "$options": "i"},
+            "is_deleted": {"$ne": True},
         })
 
     async def count_files(self, company_id: str) -> int:
         return await self.files_coll.count_documents({
             "company_id": str(company_id),
             "status": {"$in": ["ready", "processing"]},
+            "is_deleted": {"$ne": True},
         })
 
     async def create_file_record(self, doc: Dict[str, Any]) -> str:
@@ -82,6 +90,22 @@ class MongoCompanyFilesRepository:
     async def delete_file_record(self, company_id: str, file_id: str) -> None:
         oid = ObjectId(file_id) if ObjectId.is_valid(file_id) else file_id
         await self.files_coll.delete_one({"company_id": str(company_id), "_id": oid})
+
+    async def soft_delete_file_record(self, company_id: str, file_id: str, deleted_by: Optional[str] = None) -> None:
+        oid = ObjectId(file_id) if ObjectId.is_valid(file_id) else file_id
+        now = datetime.now(timezone.utc)
+        await self.files_coll.update_one(
+            {"company_id": str(company_id), "_id": oid},
+            {"$set": {"is_deleted": True, "deleted_at": now, "deleted_by": deleted_by, "updated_at": now}},
+        )
+
+    async def restore_file_record(self, company_id: str, file_id: str) -> None:
+        oid = ObjectId(file_id) if ObjectId.is_valid(file_id) else file_id
+        now = datetime.now(timezone.utc)
+        await self.files_coll.update_one(
+            {"company_id": str(company_id), "_id": oid},
+            {"$set": {"is_deleted": False, "deleted_at": None, "deleted_by": None, "updated_at": now}},
+        )
 
     async def insert_rows_batch(self, docs_batch: List[Dict[str, Any]]) -> None:
         if docs_batch:

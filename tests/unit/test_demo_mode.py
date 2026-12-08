@@ -72,6 +72,11 @@ def test_demo_login_disabled_returns_404(monkeypatch):
     assert resp.status_code == 404
 
 
+def test_demo_login_rejects_super_admin_role(demo_client):
+    resp = demo_client.post("/v1/auth/demo-login", json={"role": "super_admin"})
+    assert resp.status_code == 422
+
+
 @pytest.mark.asyncio
 async def test_demo_tenant_cannot_be_suspended_in_demo_mode(monkeypatch):
     monkeypatch.setattr(settings, "DEMO_MODE", True)

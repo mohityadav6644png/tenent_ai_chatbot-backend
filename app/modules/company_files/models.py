@@ -45,6 +45,9 @@ def create_file_document(
         "stats": {},
         "data_health": data_health or {},
         "last_import_id": str(import_id),
+        "is_deleted": False,
+        "deleted_at": None,
+        "deleted_by": None,
         "created_at": now,
         "updated_at": now,
     }

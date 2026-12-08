@@ -628,7 +628,7 @@ class CompanyFilesService:
         }
 
     async def delete_file(self, company_id: str, user_id: str, file_id: str) -> None:
-        """Delete file metadata and all associated company rows."""
+        """Soft-delete file metadata so it is hidden from queries and can be restored."""
         f = await self.repo.get_file_by_id(company_id, file_id)
         if not f:
             raise NotFoundError("File not found or does not belong to your company.")
@@ -641,17 +641,19 @@ class CompanyFilesService:
                 "Pre-seeded demo files cannot be deleted in demo mode. Upload your own CSV file to test deletion."
             )
 
-        try:
-            await self.repo.delete_all_file_rows(company_id, file_id)
-        except Exception as exc:
-            logger.warning(
-                "Failed to delete rows for file_id=%s company_id=%s (continuing metadata cleanup): %s",
-                file_id,
-                company_id,
-                exc,
-            )
-
-        await self.repo.delete_file_record(company_id, file_id)
+        if hasattr(self.repo, "soft_delete_file_record"):
+            await self.repo.soft_delete_file_record(company_id, file_id, deleted_by=str(user_id))
+        else:
+            try:
+                await self.repo.delete_all_file_rows(company_id, file_id)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to delete rows for file_id=%s company_id=%s (continuing metadata cleanup): %s",
+                    file_id,
+                    company_id,
+                    exc,
+                )
+            await self.repo.delete_file_record(company_id, file_id)
 
         if self.enrichment_worker:
             try:
@@ -665,6 +667,28 @@ class CompanyFilesService:
         await self._audit_log(
             user_id=user_id,
             company_id=company_id,
-            action="company_file.deleted",
+            action="company_file.soft_deleted",
             target=str(file_id),
         )
+
+    async def restore_file(self, company_id: str, user_id: str, file_id: str) -> Dict[str, Any]:
+        """Restore a soft-deleted company file."""
+        if not hasattr(self.repo, "get_file_by_id_including_deleted"):
+            raise NotFoundError("File not found or restore is unsupported.")
+        f = await self.repo.get_file_by_id_including_deleted(company_id, file_id)
+        if not f:
+            raise NotFoundError("File not found or does not belong to your company.")
+        if not f.get("is_deleted"):
+            return await self.get_file_detail(company_id=company_id, file_id=file_id)
+
+        await self.repo.restore_file_record(company_id, file_id)
+        await self.tenant_repo.bump_schema_version(company_id)
+        await self._clear_tenant_cache(company_id)
+
+        await self._audit_log(
+            user_id=user_id,
+            company_id=company_id,
+            action="company_file.restored",
+            target=str(file_id),
+        )
+        return await self.get_file_detail(company_id=company_id, file_id=file_id)

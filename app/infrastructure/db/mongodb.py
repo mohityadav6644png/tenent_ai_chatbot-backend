@@ -71,7 +71,11 @@ async def connect_to_mongodb():
         await password_resets_collection.create_index("expires_at", expireAfterSeconds=0)
         await query_log_collection.create_index("created_at", expireAfterSeconds=2592000)
         await company_records_collection.create_index([("company_id", ASCENDING), ("created_at", ASCENDING)])
-        await company_files_collection.create_index([("company_id", ASCENDING), ("slug", ASCENDING)], unique=True)
+        await company_files_collection.create_index(
+        [("company_id", ASCENDING), ("slug", ASCENDING)],
+        unique=True,
+        partialFilterExpression={"is_deleted": False},
+    )
         await company_files_collection.create_index([("company_id", ASCENDING), ("updated_at", ASCENDING)])
         await user_profiles_collection.create_index([("company_id", ASCENDING), ("user_id", ASCENDING)], unique=True)
         await profile_session_state_collection.create_index([("company_id", ASCENDING), ("user_id", ASCENDING), ("conversation_id", ASCENDING)], unique=True)

@@ -207,15 +207,16 @@ class Settings(BaseSettings):
     DEMO_PROTECTED_EMAILS: List[str] = [
         "demo@example.com",
         "companyadmin@example.com",
-        "superadmin@example.com",
         "owner@platform.com",
+        "admin@brightpath.in",
+        "staff@brightpath.in",
         "asha@acme.in",
         "employee@acme.in",
     ]
     DEMO_PROTECTED_FILE_SLUGS: List[str] = [
-        "products",
-        "sales_orders",
-        "warehouse_stock",
+        "students",
+        "exam_marks",
+        "teachers",
     ]
 
     model_config = SettingsConfigDict(

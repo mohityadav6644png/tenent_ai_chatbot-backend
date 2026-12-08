@@ -3,10 +3,10 @@ Seed Constants (scripts/seed_constants.py)
 Provides tenant IDs, demo tokens, and reference fixtures for database seeding.
 """
 
-from datetime import datetime, timezone
 from app.core.security import hash_password, hash_token
 
-ACME_ID = "11111111-1111-1111-1111-111111111111"
+BRIGHTPATH_ID = "11111111-1111-1111-1111-111111111111"
+ACME_ID = BRIGHTPATH_ID  # Backward-compatible alias for the primary demo tenant ID
 BHARAT_ID = "22222222-2222-2222-2222-222222222222"
 SUSPENDED_ID = "33333333-3333-3333-3333-333333333333"
 

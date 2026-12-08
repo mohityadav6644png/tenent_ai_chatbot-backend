@@ -150,12 +150,14 @@ class FakeSQLGenerator:
                 if exam_f and st_conn:
                     alias = st_conn["alias"]
                     conn_id_val = str(st_conn.get("id") or st_conn.get("_id"))
+                    exam_cols = {c.get("key") for c in exam_f.get("columns", [])}
+                    name_field = f"${alias}.student_name" if f"{alias}.student_name" in exam_cols else f"${alias}.name"
                     q_spec = {
                         "collection": exam_f["slug"],
                         "joins": [conn_id_val],
                         "pipeline": [
                             {"$match": {"marks_obtained": {"$lt": 40}, f"{alias}.fee_status": "Pending"}},
-                            {"$group": {"_id": f"${alias}.name"}},
+                            {"$group": {"_id": name_field}},
                             {"$sort": {"_id": 1}},
                             {"$project": {"_id": 0, "student_name": "$_id"}},
                         ],

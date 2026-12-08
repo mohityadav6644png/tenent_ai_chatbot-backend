@@ -72,7 +72,7 @@ class LoginRequest(BaseModel):
 
 
 class DemoLoginRequest(BaseModel):
-    role: str = Field(..., pattern="^(employee|company_admin|super_admin)$")
+    role: str = Field(..., pattern="^(employee|company_admin)$")
 
 
 class RegisterRequest(BaseModel):

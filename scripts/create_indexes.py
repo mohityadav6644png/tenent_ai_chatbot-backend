@@ -91,7 +91,11 @@ async def create_business_indexes():
     await db["company_rows"].create_index([("company_id", ASCENDING), ("file_id", ASCENDING)])
     await db["company_rows"].create_index([("company_id", ASCENDING), ("file_id", ASCENDING), ("import_id", ASCENDING)])
     await db["company_rows"].create_index([("company_id", ASCENDING), ("created_at", DESCENDING)])
-    await app_db["company_files"].create_index([("company_id", ASCENDING), ("slug", ASCENDING)], unique=True)
+    await app_db["company_files"].create_index(
+        [("company_id", ASCENDING), ("slug", ASCENDING)],
+        unique=True,
+        partialFilterExpression={"is_deleted": False},
+    )
     await app_db["company_files"].create_index([("company_id", ASCENDING), ("_id", ASCENDING)])
     await app_db["company_files"].create_index([("company_id", ASCENDING), ("created_at", DESCENDING)])
     await app_db["company_files"].create_index([("company_id", ASCENDING), ("updated_at", DESCENDING)])

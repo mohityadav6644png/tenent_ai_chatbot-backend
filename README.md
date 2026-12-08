@@ -190,7 +190,8 @@ The platform supports free-tier AI providers with in-process concurrency limitin
 * **Dynamic Rate Limits:** Free tiers enforce strict rate and daily quota limits that change without notice. When daily quota is exhausted, requests return `LLM_UNAVAILABLE` with a retry delay.
 * **Training on Inputs:** Google AI Studio free tier terms allow prompts to be reviewed and used to improve Google products. Mistral free tier may train on inputs.
 * **Production Data:** Any real customer, proprietary, or regulated data should be routed through a paid tier (e.g., Azure OpenAI, paid Gemini API, or dedicated models) where contractual terms prohibit training on customer data.
-#   t e n e n t _ a i _ c h a t b o t - b a c k e n d  
+#   t e n e n t _ a i _ c h a t b o t - b a c k e n d 
+ 
  
 
 ## Company files
@@ -219,5 +220,5 @@ Multi-tenant CSV file management and chatbot data source.
 ### Rules
 - Access is restricted strictly to company_admin with valid session cookie and CSRF token (X-CSRF-Token).
 - company_id is always derived exclusively from authenticated TenantContext; never accepted from client input.
-- Data rows are stored in company_rows within the business database, isolated by company_id and ile_id.
+- Data rows are stored in company_rows within the business database, isolated by company_id and ile_id.
 - Hidden columns are completely excluded from AI schema catalog and stats, rejected by query validator, and stripped via $unset in scope_file_pipeline.

@@ -36,12 +36,16 @@ class MongoFileConnectionsRepository:
         return self._reader_db["company_rows"]
 
     async def list_connections(self, company_id: str) -> List[Dict[str, Any]]:
-        cursor = self.conn_coll.find({"company_id": str(company_id)}).sort("updated_at", DESCENDING)
+        cursor = self.conn_coll.find(
+            {"company_id": str(company_id), "is_deleted": {"$ne": True}}
+        ).sort("updated_at", DESCENDING)
         return await cursor.to_list(length=100)
 
     async def get_connection_by_id(self, company_id: str, conn_id: str) -> Optional[Dict[str, Any]]:
         oid = ObjectId(conn_id) if ObjectId.is_valid(conn_id) else conn_id
-        return await self.conn_coll.find_one({"company_id": str(company_id), "_id": oid})
+        return await self.conn_coll.find_one(
+            {"company_id": str(company_id), "_id": oid, "is_deleted": {"$ne": True}}
+        )
 
     async def find_existing(
         self, company_id: str, left_file_id: str, left_key: str, right_file_id: str, right_key: str
@@ -52,12 +56,14 @@ class MongoFileConnectionsRepository:
             "left_key": str(left_key),
             "right_file_id": str(right_file_id),
             "right_key": str(right_key),
+            "is_deleted": {"$ne": True},
         })
 
     async def count_connections(self, company_id: str) -> int:
         return await self.conn_coll.count_documents({
             "company_id": str(company_id),
             "status": {"$in": ["suggested", "refreshing", "active", "needs_attention"]},
+            "is_deleted": {"$ne": True},
         })
 
     async def create_connection(self, doc: Dict[str, Any]) -> str:
@@ -69,13 +75,18 @@ class MongoFileConnectionsRepository:
         updates["updated_at"] = datetime.now(timezone.utc)
         await self.conn_coll.update_one({"company_id": str(company_id), "_id": oid}, {"$set": updates})
 
-    async def delete_connection(self, company_id: str, conn_id: str) -> None:
+    async def delete_connection(self, company_id: str, conn_id: str, deleted_by: Optional[str] = None) -> None:
         oid = ObjectId(conn_id) if ObjectId.is_valid(conn_id) else conn_id
-        await self.conn_coll.delete_one({"company_id": str(company_id), "_id": oid})
+        now = datetime.now(timezone.utc)
+        await self.conn_coll.update_one(
+            {"company_id": str(company_id), "_id": oid},
+            {"$set": {"is_deleted": True, "deleted_at": now, "deleted_by": deleted_by, "updated_at": now}},
+        )
 
     async def get_connections_by_file(self, company_id: str, file_id: str) -> List[Dict[str, Any]]:
         cursor = self.conn_coll.find({
             "company_id": str(company_id),
+            "is_deleted": {"$ne": True},
             "$or": [{"left_file_id": str(file_id)}, {"right_file_id": str(file_id)}],
         })
         return await cursor.to_list(length=100)

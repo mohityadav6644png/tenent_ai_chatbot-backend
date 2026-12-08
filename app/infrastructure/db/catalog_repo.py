@@ -107,7 +107,9 @@ class SchemaCatalogRepo:
         try:
             from app.infrastructure.db.mongodb import company_files_collection, file_connections_collection
             files_coll = self._app_db["company_files"] if self._app_db is not None else company_files_collection
-            cursor = files_coll.find({"company_id": str(company_id), "status": "ready"}).sort("updated_at", -1)
+            cursor = files_coll.find(
+                {"company_id": str(company_id), "status": "ready", "is_deleted": {"$ne": True}}
+            ).sort("updated_at", -1)
             raw_files = await cursor.to_list(length=100)
             raw_files_by_id = {str(f["_id"]): f for f in raw_files}
             rf_by_id = {}
@@ -158,7 +160,9 @@ class SchemaCatalogRepo:
                 rf_by_id[str(f["_id"])] = rf_entry
 
             conn_coll = self._app_db["file_connections"] if self._app_db is not None else file_connections_collection
-            c_cursor = conn_coll.find({"company_id": str(company_id), "status": "active"}).sort("created_at", -1)
+            c_cursor = conn_coll.find(
+                {"company_id": str(company_id), "status": "active", "is_deleted": {"$ne": True}}
+            ).sort("created_at", -1)
             active_conns = await c_cursor.to_list(length=100)
             for conn in active_conns:
                 conn_id = str(conn.get("id") or conn.get("_id"))

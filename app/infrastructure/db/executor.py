@@ -149,6 +149,7 @@ class MongoExecutor:
                     "company_id": str(company_id),
                     "$or": [{"_id": {"$in": oids}}, {"id": {"$in": [str(j) for j in join_ids]}}],
                     "status": "active",
+                    "is_deleted": {"$ne": True},
                 }).to_list(length=10)
                 requested_join_aliases = [c["alias"] for c in c_docs if "alias" in c]
 
